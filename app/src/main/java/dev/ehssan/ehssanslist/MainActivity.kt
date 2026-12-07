@@ -371,7 +371,11 @@ class MainActivity : AppCompatActivity() {
                 val token = try {
                     Auth.fetchAccessToken(this, androidAccount)
                 } catch (e: UserRecoverableAuthException) {
-                    runOnUiThread { consentLauncher.launch(e.intent) }
+                    val consentIntent = e.intent
+                    runOnUiThread {
+                        if (consentIntent != null) consentLauncher.launch(consentIntent)
+                        else toast("لازم موافقة إضافية بس ما قدرت أفتحها")
+                    }
                     return@thread
                 }
 
