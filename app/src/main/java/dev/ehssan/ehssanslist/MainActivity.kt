@@ -96,7 +96,10 @@ class MainActivity : AppCompatActivity() {
 
         signInLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val account = Auth.fromSignInResult(result.data)
-            if (account == null) toast("تسجيل الدخول ما تم")
+            if (account == null) {
+                val code = Auth.lastErrorCode
+                toast(if (code != null) "تسجيل الدخول فشل (كود $code)" else "تسجيل الدخول ما تم")
+            }
             render()
         }
         consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
