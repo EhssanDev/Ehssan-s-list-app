@@ -91,6 +91,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
+    /** A Toast truncates and auto-dismisses — not enough to read a full API error body.
+     *  This shows it whole, selectable, so it can be copied and sent for diagnosis. */
+    private fun showError(title: String, message: String) {
+        val tv = TextView(this)
+        tv.text = message
+        tv.setTextIsSelectable(true)
+        tv.setPadding(dp(20), dp(16), dp(20), dp(16))
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(tv)
+            .setPositiveButton("حسناً", null)
+            .show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -242,7 +256,7 @@ class MainActivity : AppCompatActivity() {
                 val results = Tmdb.search(key, query)
                 runOnUiThread { searchResults = results; render() }
             } catch (e: Exception) {
-                runOnUiThread { toast("فشل البحث: ${e.message}") }
+                runOnUiThread { showError("فشل البحث", e.message ?: "خطأ غير معروف") }
             }
         }
     }
@@ -286,7 +300,7 @@ class MainActivity : AppCompatActivity() {
                 val results = YouTube.searchTrailer(key, query)
                 runOnUiThread { trailerResults = results; selectedVideoId = null; step = Step.TRAILER; render() }
             } catch (e: Exception) {
-                runOnUiThread { toast("فشل البحث عن التريلر: ${e.message}") }
+                runOnUiThread { showError("فشل البحث عن التريلر", e.message ?: "خطأ غير معروف") }
             }
         }
     }
