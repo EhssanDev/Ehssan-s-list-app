@@ -31,10 +31,14 @@
   (ما يحتاج نشر/مراجعة من جوجل، بس يشتغل وانت مضاف كـ test user)
 - من "Credentials" → "Create Credentials" → "OAuth client ID" → النوع **Android**
   - Package name: `dev.ehssan.ehssanslist`
-  - SHA-1: شغّل هذا الأمر بمجلد المشروع وانسخ قيمة SHA1:
+  - SHA-1 certificate fingerprint:
     ```
-    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
+    6D:FA:AC:C6:E7:5E:AF:E7:83:52:08:D1:AC:43:C1:BD:AA:88:6A:8F
     ```
+    هذي بصمة مفتاح debug ثابت (`app/debug.keystore`) مرفوع بالمستودع عمداً — مو سري، وبما
+    إنه ثابت فكل بناء (سواء من GitHub Actions أو بجهازك) يوقّع بنفس المفتاح، فنفس الـ SHA-1
+    يشتغل دايماً. لو جربت بمستقبل بمفتاح ثاني (مثلاً عند النشر الرسمي بمتجر جوجل) بتحتاج
+    تسوي OAuth client ثاني ببصمة المفتاح الجديد.
 - بعدها افتح التطبيق، اضغط "تسجيل الدخول بجوجل"، واختر نفس الحساب المالك للمدونة.
 
 التطبيق ما يطلب من حسابك إلا صلاحية **Blogger** فقط (نشر البوستات) — ولا يقرأ إيميلاتك

@@ -15,7 +15,23 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            // Committed on purpose: a debug-only key (never used for the Play Store release),
+            // kept fixed so every build — local or CI — has the same SHA-1 fingerprint. That
+            // fingerprint is what you register once in Google Cloud Console's Android OAuth
+            // client; if it changed every build, Google Sign-In would break on every new APK.
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }
