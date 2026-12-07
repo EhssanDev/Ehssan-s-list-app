@@ -58,4 +58,6 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     // Google Sign-In, used only to get an OAuth token with the Blogger scope.
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+    // Poster + trailer thumbnail loading. Small, Kotlin-first, no big transitive footprint.
+    implementation("io.coil-kt:coil:2.6.0")
 }

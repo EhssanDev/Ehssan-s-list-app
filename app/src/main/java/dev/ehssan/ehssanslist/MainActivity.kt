@@ -3,12 +3,11 @@ package dev.ehssan.ehssanslist
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -18,21 +17,28 @@ import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import coil.load
 import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import kotlin.concurrent.thread
 
 /**
  * Flow: type an English movie title -> pick the right TMDb match -> enter your rating (out of
  * 10) and an optional suffix like "(again)" -> pick the trailer from YouTube search results ->
- * publish straight to the blog. The post title ends up exactly like the existing ones:
- * "<Title> <year> <suffix> <rating>/10 [<videoId>]", with the poster image + a matching
- * heading as the body.
+ * review the composed title (editable) with a poster preview -> publish. The post title ends up
+ * exactly like the existing ones: "<Title> <year> <suffix> <rating>/10 [<videoId>]", with the
+ * poster image + a matching heading as the body. A local, on-device "history" screen remembers
+ * what was published so far, purely for your own reference.
  */
 class MainActivity : AppCompatActivity() {
 
-    private enum class Step { SETTINGS, SEARCH, DETAILS, TRAILER, PUBLISHING, DONE }
+    private enum class Step { SETTINGS, SEARCH, DETAILS, TRAILER, REVIEW, PUBLISHING, DONE, HISTORY }
     private var step = Step.SEARCH
+    private var settingsReturnStep = Step.SEARCH
 
     // picked-so-far state
     private var searchResults: List<MovieMatch> = emptyList()
@@ -41,8 +47,10 @@ class MainActivity : AppCompatActivity() {
     private var suffixInput: String = ""
     private var trailerResults: List<VideoMatch> = emptyList()
     private var selectedVideoId: String? = null
+    private var pendingTitleLine: String? = null
     private var lastError: String? = null
     private var lastPostUrl: String? = null
+    private var searchQueryHolder = ""
 
     private val cBg = 0xFF0E1116.toInt()
     private val cSurface = 0xFF171B22.toInt()
@@ -66,27 +74,78 @@ class MainActivity : AppCompatActivity() {
         return t
     }
 
-    private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radiusDp).toFloat()
-    }
-
-    private fun primaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit): View {
-        val b = label(text, 15f, 0xFFFFFFFF.toInt(), true)
-        b.gravity = Gravity.CENTER
-        b.background = rounded(cPrimary, 12)
-        b.setPadding(dp(14), dp(14), dp(14), dp(14))
-        b.alpha = if (enabled) 1f else 0.5f
-        if (enabled) b.setOnClickListener { onClick() }
+    private fun materialButton(text: String, iconRes: Int? = null, enabled: Boolean = true, onClick: () -> Unit): MaterialButton {
+        val b = MaterialButton(this)
+        b.text = text
+        iconRes?.let { b.setIconResource(it) }
+        b.isEnabled = enabled
+        b.setOnClickListener { onClick() }
         return b
     }
 
-    private fun card(): LinearLayout {
-        val c = LinearLayout(this)
-        c.orientation = LinearLayout.VERTICAL
-        c.background = rounded(cSurface, 14)
-        c.setPadding(dp(14), dp(12), dp(14), dp(12))
-        return c
+    private fun textField(hint: String, prefill: String = "", imeInputType: Int? = null): Pair<TextInputLayout, TextInputEditText> {
+        val til = TextInputLayout(this)
+        til.hint = hint
+        til.boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        val et = TextInputEditText(til.context)
+        et.setText(prefill)
+        imeInputType?.let { et.inputType = it }
+        til.addView(et)
+        return til to et
+    }
+
+    /** A bare card used for list rows: a thumbnail + text, with a ripple when clickable. */
+    private fun rowCard(onClick: (() -> Unit)? = null, builder: LinearLayout.() -> Unit): MaterialCardView {
+        val card = MaterialCardView(this)
+        card.radius = dp(12).toFloat()
+        card.cardElevation = 0f
+        card.setCardBackgroundColor(cSurface)
+        card.isClickable = onClick != null
+        card.isFocusable = onClick != null
+        onClick?.let { cb -> card.setOnClickListener { cb() } }
+        val inner = LinearLayout(this)
+        inner.orientation = LinearLayout.HORIZONTAL
+        inner.setPadding(dp(10), dp(10), dp(10), dp(10))
+        inner.builder()
+        card.addView(inner)
+        return card
+    }
+
+    private fun posterThumb(url: String?, widthDp: Int, heightDp: Int): ImageView {
+        val iv = ImageView(this)
+        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+        iv.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp))
+        if (url != null) {
+            iv.load(url) {
+                placeholder(R.drawable.ic_image_placeholder)
+                error(R.drawable.ic_image_placeholder)
+                crossfade(true)
+            }
+        } else {
+            iv.setImageResource(R.drawable.ic_image_placeholder)
+        }
+        return iv
+    }
+
+    private fun posterPreview(url: String?): View {
+        val card = MaterialCardView(this)
+        card.radius = dp(14).toFloat()
+        card.cardElevation = 0f
+        card.setCardBackgroundColor(cSurface)
+        val iv = ImageView(this)
+        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+        iv.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(260))
+        if (url != null) {
+            iv.load(url) {
+                placeholder(R.drawable.ic_image_placeholder)
+                error(R.drawable.ic_image_placeholder)
+                crossfade(true)
+            }
+        } else {
+            iv.setImageResource(R.drawable.ic_image_placeholder)
+        }
+        card.addView(iv)
+        return card
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
@@ -118,7 +177,7 @@ class MainActivity : AppCompatActivity() {
         }
         consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             // user granted the Blogger scope; retry whatever needed the token
-            doPublish()
+            pendingTitleLine?.let { doPublish(it) }
         }
 
         render()
@@ -132,50 +191,74 @@ class MainActivity : AppCompatActivity() {
     private fun needsSettings(): Boolean = !Prefs.isConfigured(this) || Auth.lastAccount(this) == null
 
     private fun render() {
-        if (step != Step.PUBLISHING && step != Step.DONE && needsSettings()) step = Step.SETTINGS
+        if (step != Step.PUBLISHING && step != Step.DONE && step != Step.SETTINGS && needsSettings()) {
+            settingsReturnStep = step
+            step = Step.SETTINGS
+        }
         when (step) {
             Step.SETTINGS -> showSettings()
             Step.SEARCH -> showSearch()
             Step.DETAILS -> showDetails()
             Step.TRAILER -> showTrailer()
+            Step.REVIEW -> showReview()
             Step.PUBLISHING -> showPublishing()
             Step.DONE -> showDone()
+            Step.HISTORY -> showHistory()
         }
     }
 
-    private fun scaffold(builder: LinearLayout.() -> Unit) {
+    private fun scaffold(title: String, showBack: Boolean, onBack: (() -> Unit)? = null, builder: LinearLayout.() -> Unit) {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(cBg)
+
+        val toolbar = MaterialToolbar(this)
+        toolbar.title = title
+        toolbar.setTitleTextColor(cOnSurface)
+        toolbar.setBackgroundColor(cSurface)
+        if (showBack) {
+            toolbar.setNavigationIcon(R.drawable.ic_back)
+            toolbar.setNavigationOnClickListener { onBack?.invoke() }
+        }
+        toolbar.inflateMenu(R.menu.main_menu)
+        toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_settings -> { settingsReturnStep = step; step = Step.SETTINGS; render() }
+                R.id.action_history -> { step = Step.HISTORY; render() }
+            }
+            true
+        }
+        root.addView(toolbar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
         val sv = ScrollView(this)
-        sv.setBackgroundColor(cBg)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(20), dp(44), dp(20), dp(24))
+        col.setPadding(dp(20), dp(20), dp(20), dp(24))
         col.builder()
         sv.addView(col)
-        setContentView(sv)
+        root.addView(sv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        setContentView(root)
     }
 
     // ---------------- Settings ----------------
 
     private fun showSettings() {
-        scaffold {
-            addView(label(getString(R.string.app_name), 22f, cOnSurface, true).also { it.setPadding(0, 0, 0, dp(4)) })
+        val canGoBack = Prefs.isConfigured(this) && Auth.lastAccount(this) != null
+        scaffold("الإعدادات", showBack = canGoBack, onBack = { step = settingsReturnStep; render() }) {
             addView(label("إعداد لمرة وحدة قبل أول استخدام", 13f, cOnSurfaceVariant).also { it.setPadding(0, 0, 0, dp(20)) })
 
-            val tmdbBox = EditText(this@MainActivity)
-            tmdbBox.hint = "مفتاح TMDb API"
-            tmdbKey?.let { tmdbBox.setText(it) }
+            val (tmdbTil, tmdbEt) = textField("مفتاح TMDb API", prefill = tmdbKey ?: "")
             addView(label("مفتاح TMDb (للغلاف والعنوان)", 12.5f, cOnSurfaceMuted))
-            addView(tmdbBox, lp())
+            addView(tmdbTil, lp())
 
-            val ytBox = EditText(this@MainActivity)
-            ytBox.hint = "مفتاح YouTube Data API"
-            youtubeKey?.let { ytBox.setText(it) }
+            val (ytTil, ytEt) = textField("مفتاح YouTube Data API", prefill = youtubeKey ?: "")
             addView(label("مفتاح YouTube Data API (للتريلر)", 12.5f, cOnSurfaceMuted).also { it.setPadding(0, dp(14), 0, 0) })
-            addView(ytBox, lp())
+            addView(ytTil, lp())
 
-            addView(primaryButton("حفظ المفاتيح") {
-                tmdbKey = tmdbBox.text.toString().trim()
-                youtubeKey = ytBox.text.toString().trim()
+            addView(materialButton("حفظ المفاتيح") {
+                tmdbKey = tmdbEt.text.toString().trim()
+                youtubeKey = ytEt.text.toString().trim()
                 toast("تم الحفظ")
                 render()
             }, lp().also { it.topMargin = dp(16) })
@@ -183,40 +266,35 @@ class MainActivity : AppCompatActivity() {
             val account = Auth.lastAccount(this@MainActivity)
             addView(label("حساب جوجل (للنشر على المدونة)", 12.5f, cOnSurfaceMuted).also { it.setPadding(0, dp(24), 0, 0) })
             if (account != null) {
-                addView(card().apply {
+                addView(rowCard {
+                    orientation = LinearLayout.VERTICAL
                     addView(label("مسجل الدخول: ${account.email}", 13f, 0xFF4CD37A.toInt()))
                 }, lp().also { it.topMargin = dp(8) })
-                addView(primaryButton("تسجيل خروج") {
+                addView(materialButton("تسجيل خروج", iconRes = R.drawable.ic_logout) {
                     Auth.client(this@MainActivity).signOut().addOnCompleteListener { render() }
                 }, lp().also { it.topMargin = dp(10) })
             } else {
-                addView(primaryButton("تسجيل الدخول بجوجل") {
+                addView(materialButton("تسجيل الدخول بجوجل") {
                     signInLauncher.launch(Auth.client(this@MainActivity).signInIntent)
                 }, lp().also { it.topMargin = dp(8) })
             }
 
             if (Prefs.isConfigured(this@MainActivity) && account != null) {
-                addView(primaryButton("متابعة") { step = Step.SEARCH; render() }, lp().also { it.topMargin = dp(20) })
+                addView(materialButton("متابعة") { step = settingsReturnStep; render() }, lp().also { it.topMargin = dp(20) })
             }
         }
     }
 
     // ---------------- Search ----------------
 
-    private var searchQueryHolder = ""
-
     private fun showSearch() {
-        scaffold {
-            addView(headerRow("فيلم جديد") { step = Step.SETTINGS; render() })
+        scaffold(getString(R.string.app_name), showBack = false) {
+            val (til, et) = textField("اسم الفيلم بالإنجليزي", prefill = searchQueryHolder)
+            addView(til, lp())
 
-            val input = EditText(this@MainActivity)
-            input.hint = "اسم الفيلم بالإنجليزي"
-            input.setText(searchQueryHolder)
-            addView(input, lp().also { it.topMargin = dp(16) })
-
-            addView(primaryButton("بحث") {
-                val q = input.text.toString().trim()
-                if (q.isBlank()) return@primaryButton
+            addView(materialButton("بحث", iconRes = R.drawable.ic_search) {
+                val q = et.text.toString().trim()
+                if (q.isBlank()) return@materialButton
                 searchQueryHolder = q
                 runSearch(q)
             }, lp().also { it.topMargin = dp(12) })
@@ -228,6 +306,8 @@ class MainActivity : AppCompatActivity() {
                         selectedMovie = m
                         ratingInput = ""
                         suffixInput = ""
+                        selectedVideoId = null
+                        pendingTitleLine = null
                         step = Step.DETAILS
                         render()
                     }, lp().also { it.topMargin = dp(8) })
@@ -237,15 +317,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun movieRow(m: MovieMatch, onClick: () -> Unit): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.background = rounded(cSurface, 12)
-        row.setPadding(dp(10), dp(10), dp(10), dp(10))
-        val titleText = if (m.year.isNotBlank()) "${m.title} (${m.year})" else m.title
-        row.addView(label(titleText, 14f, cOnSurface), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.setOnClickListener { onClick() }
-        return row
+        return rowCard(onClick = onClick) {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(posterThumb(m.posterUrl, widthDp = 46, heightDp = 69))
+            val titleText = if (m.year.isNotBlank()) "${m.title} (${m.year})" else m.title
+            addView(
+                label(titleText, 14f, cOnSurface),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).also { it.marginStart = dp(12) }
+            )
+        }
     }
 
     private fun runSearch(query: String) {
@@ -265,26 +345,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDetails() {
         val m = selectedMovie ?: run { step = Step.SEARCH; render(); return }
-        scaffold {
-            addView(headerRow(if (m.year.isNotBlank()) "${m.title} (${m.year})" else m.title) { step = Step.SEARCH; render() })
+        scaffold(if (m.year.isNotBlank()) "${m.title} (${m.year})" else m.title, showBack = true, onBack = { step = Step.SEARCH; render() }) {
+            addView(posterPreview(m.posterUrl).also {
+                it.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(180))
+            })
 
-            val ratingBox = EditText(this@MainActivity)
-            ratingBox.hint = "التقييم من 10 (مثلاً 8 أو 7.5)"
-            ratingBox.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            ratingBox.setText(ratingInput)
+            val (ratingTil, ratingEt) = textField(
+                "التقييم من 10 (مثلاً 8 أو 7.5)", prefill = ratingInput,
+                imeInputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            )
             addView(label("تقييمك", 12.5f, cOnSurfaceMuted).also { it.setPadding(0, dp(18), 0, dp(4)) })
-            addView(ratingBox, lp())
+            addView(ratingTil, lp())
 
-            val suffixBox = EditText(this@MainActivity)
-            suffixBox.hint = "نص إضافي اختياري، مثل (again) أو (3D)"
-            suffixBox.setText(suffixInput)
+            val (suffixTil, suffixEt) = textField("نص إضافي اختياري، مثل (again) أو (3D)", prefill = suffixInput)
             addView(label("إضافة اختيارية", 12.5f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, dp(4)) })
-            addView(suffixBox, lp())
+            addView(suffixTil, lp())
 
-            addView(primaryButton("التالي: البحث عن التريلر", enabled = true) {
-                ratingInput = ratingBox.text.toString().trim()
-                suffixInput = suffixBox.text.toString().trim()
-                if (ratingInput.isBlank()) { toast("حط تقييم أول"); return@primaryButton }
+            addView(materialButton("التالي: البحث عن التريلر") {
+                ratingInput = ratingEt.text.toString().trim()
+                suffixInput = suffixEt.text.toString().trim()
+                if (ratingInput.isBlank()) { toast("حط تقييم أول"); return@materialButton }
                 runTrailerSearch()
             }, lp().also { it.topMargin = dp(20) })
         }
@@ -308,69 +388,106 @@ class MainActivity : AppCompatActivity() {
     // ---------------- Trailer pick ----------------
 
     private fun showTrailer() {
-        scaffold {
-            addView(headerRow("اختر التريلر") { step = Step.DETAILS; render() })
-
+        scaffold("اختر التريلر", showBack = true, onBack = { step = Step.DETAILS; render() }) {
             if (trailerResults.isEmpty()) {
                 addView(label("ما لقينا نتائج — تقدر تكمل بدون تريلر", 13f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, 0) })
             }
             for (v in trailerResults) {
                 addView(videoRow(v) {
                     selectedVideoId = v.videoId
-                    step = Step.PUBLISHING
+                    pendingTitleLine = null
+                    step = Step.REVIEW
                     render()
-                    doPublish()
                 }, lp().also { it.topMargin = dp(8) })
             }
 
-            addView(primaryButton("نشر بدون تريلر") {
+            addView(materialButton("نشر بدون تريلر") {
                 selectedVideoId = null
-                step = Step.PUBLISHING
+                pendingTitleLine = null
+                step = Step.REVIEW
                 render()
-                doPublish()
             }, lp().also { it.topMargin = dp(18) })
         }
     }
 
     private fun videoRow(v: VideoMatch, onClick: () -> Unit): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.VERTICAL
-        row.background = rounded(cSurface, 12)
-        row.setPadding(dp(10), dp(10), dp(10), dp(10))
-        row.addView(label(v.title, 13.5f, cOnSurface))
-        row.addView(label(v.videoId, 11f, cOnSurfaceMuted).also { it.setPadding(0, dp(4), 0, 0) })
-        row.setOnClickListener { onClick() }
-        return row
+        return rowCard(onClick = onClick) {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(posterThumb(v.thumbUrl, widthDp = 90, heightDp = 50))
+            val col = LinearLayout(this@MainActivity)
+            col.orientation = LinearLayout.VERTICAL
+            col.setPadding(dp(10), 0, 0, 0)
+            col.addView(label(v.title, 13.5f, cOnSurface))
+            col.addView(label(v.videoId, 11f, cOnSurfaceMuted).also { it.setPadding(0, dp(4), 0, 0) })
+            addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    // ---------------- Review before publish ----------------
+
+    private fun showReview() {
+        val movie = selectedMovie ?: run { step = Step.SEARCH; render(); return }
+        scaffold("مراجعة قبل النشر", showBack = true, onBack = { step = Step.TRAILER; render() }) {
+            addView(posterPreview(movie.posterUrl), lp())
+
+            val (til, et) = textField("نص العنوان (تقدر تعدله)", prefill = pendingTitleLine ?: composeTitleLine())
+            addView(til, lp().also { it.topMargin = dp(16) })
+
+            addView(materialButton("نشر الآن", iconRes = R.drawable.ic_send) {
+                val finalTitle = et.text.toString().trim()
+                if (finalTitle.isBlank()) { toast("العنوان فاضي"); return@materialButton }
+                step = Step.PUBLISHING
+                render()
+                doPublish(finalTitle)
+            }, lp().also { it.topMargin = dp(16) })
+        }
+    }
+
+    private fun composeTitleLine(): String {
+        val movie = selectedMovie ?: return ""
+        val year = movie.year
+        val suffix = if (suffixInput.isNotBlank()) " $suffixInput" else ""
+        val videoTag = selectedVideoId?.let { " [$it]" } ?: ""
+        return buildString {
+            append(movie.title)
+            if (year.isNotBlank()) append(" $year")
+            append(suffix)
+            append(" ${ratingInput}/10")
+            append(videoTag)
+        }
     }
 
     // ---------------- Publishing ----------------
 
     private fun showPublishing() {
-        scaffold {
+        scaffold("ينشر...", showBack = false) {
             val row = LinearLayout(this@MainActivity)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
             row.addView(ProgressBar(this@MainActivity))
-            row.addView(label("ينشر...", 15f, cOnSurface).also { it.setPadding(dp(12), 0, 0, 0) })
+            row.addView(label("لحظات...", 15f, cOnSurface).also { it.setPadding(dp(12), 0, 0, 0) })
             addView(row, lp().also { it.topMargin = dp(60) })
         }
     }
 
     private fun showDone() {
-        scaffold {
-            val err = lastError
+        val err = lastError
+        scaffold(if (err != null) "صار خطأ" else "نُشر بنجاح", showBack = false) {
             if (err != null) {
-                addView(label("صار خطأ", 18f, cDanger, true))
-                addView(label(err, 13f, cOnSurfaceVariant).also { it.setPadding(0, dp(8), 0, dp(20)) })
-                addView(primaryButton("حاول ثانية") { step = Step.TRAILER; render() })
+                addView(label(err, 13f, cDanger).also { it.setPadding(0, dp(4), 0, dp(20)) })
+                addView(materialButton("حاول ثانية") { step = Step.REVIEW; render() })
             } else {
-                addView(label("نُشر بنجاح", 18f, 0xFF4CD37A.toInt(), true))
+                selectedMovie?.posterUrl?.let { addView(posterPreview(it), lp().also { lp -> lp.bottomMargin = dp(16) }) }
                 lastPostUrl?.let { url ->
-                    addView(label(url, 13f, cPrimary).also { it.setPadding(0, dp(8), 0, dp(20)) })
+                    addView(label(url, 13f, cPrimary).also { it.setPadding(0, 0, 0, dp(16)) })
+                    addView(materialButton("افتح البوست") {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }, lp().also { it.bottomMargin = dp(10) })
                 }
-                addView(primaryButton("فيلم جديد") {
+                addView(materialButton("فيلم جديد") {
                     selectedMovie = null; searchResults = emptyList(); searchQueryHolder = ""
                     trailerResults = emptyList(); selectedVideoId = null; lastError = null; lastPostUrl = null
+                    pendingTitleLine = null
                     step = Step.SEARCH
                     render()
                 })
@@ -378,7 +495,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun doPublish() {
+    private fun doPublish(titleLine: String) {
+        pendingTitleLine = titleLine
         val account = Auth.lastAccount(this) ?: run { lastError = "لازم تسجل دخول بجوجل أول"; step = Step.DONE; render(); return }
         val androidAccount = account.account ?: run { lastError = "ما قدرت أجيب الحساب"; step = Step.DONE; render(); return }
         val movie = selectedMovie ?: return
@@ -402,20 +520,11 @@ class MainActivity : AppCompatActivity() {
                     this.blogId = blogId
                 }
 
-                val year = movie.year
-                val suffix = if (suffixInput.isNotBlank()) " ${suffixInput}" else ""
-                val videoTag = selectedVideoId?.let { " [$it]" } ?: ""
-                val titleLine = buildString {
-                    append(movie.title)
-                    if (year.isNotBlank()) append(" $year")
-                    append(suffix)
-                    append(" ${ratingInput}/10")
-                    append(videoTag)
-                }
                 val posterTag = movie.posterUrl?.let { "<img src=\"$it\" width=\"400\"/><br/>" } ?: ""
                 val html = "$posterTag<h3>$titleLine</h3>"
 
                 val url = Blogger.publishPost(token, blogId!!, titleLine, html, isDraft = false)
+                History.add(this, PublishedPost(titleLine, url, movie.posterUrl, System.currentTimeMillis()))
                 runOnUiThread { lastError = null; lastPostUrl = url; step = Step.DONE; render() }
             } catch (e: Exception) {
                 runOnUiThread { lastError = e.message ?: "خطأ غير معروف"; step = Step.DONE; render() }
@@ -423,19 +532,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------------- small shared pieces ----------------
+    // ---------------- History ----------------
 
-    private fun headerRow(title: String, onBack: () -> Unit): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        val back = label("‹", 22f, cOnSurface, true)
-        back.setPadding(0, 0, dp(10), 0)
-        back.setOnClickListener { onBack() }
-        row.addView(back)
-        row.addView(label(title, 18f, cOnSurface, true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        return row
+    private fun showHistory() {
+        scaffold("السجل", showBack = true, onBack = { step = Step.SEARCH; render() }) {
+            val posts = History.all(this@MainActivity)
+            if (posts.isEmpty()) {
+                addView(label("ما نشرت شي لسه", 13f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, 0) })
+            } else {
+                for (post in posts) {
+                    addView(historyRow(post), lp().also { it.topMargin = dp(8) })
+                }
+            }
+        }
     }
+
+    private fun historyRow(post: PublishedPost): View {
+        return rowCard(onClick = {
+            if (post.url.isNotBlank()) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.url)))
+        }) {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(posterThumb(post.posterUrl, widthDp = 46, heightDp = 69))
+            val col = LinearLayout(this@MainActivity)
+            col.orientation = LinearLayout.VERTICAL
+            col.setPadding(dp(12), 0, 0, 0)
+            col.addView(label(post.title, 13.5f, cOnSurface))
+            col.addView(label(formatDate(post.publishedAt), 11f, cOnSurfaceMuted).also { it.setPadding(0, dp(4), 0, 0) })
+            addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    private fun formatDate(ts: Long): String {
+        if (ts <= 0L) return ""
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+        return fmt.format(java.util.Date(ts))
+    }
+
+    // ---------------- small shared pieces ----------------
 
     private fun lp() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
 
