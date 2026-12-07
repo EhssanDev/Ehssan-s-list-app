@@ -25,6 +25,12 @@ object Http {
         return readJson(conn)
     }
 
+    /** DELETE with no body. Most such responses are "204 No Content", handled by readJson already. */
+    fun delete(urlStr: String, headers: Map<String, String> = emptyMap()): JSONObject {
+        val conn = open(urlStr, "DELETE", headers)
+        return readJson(conn)
+    }
+
     private fun open(urlStr: String, method: String, headers: Map<String, String>): HttpURLConnection {
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         conn.requestMethod = method

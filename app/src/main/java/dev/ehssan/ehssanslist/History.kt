@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class PublishedPost(val title: String, val url: String, val posterUrl: String?, val publishedAt: Long)
+data class PublishedPost(val title: String, val url: String, val posterUrl: String?, val publishedAt: Long, val postId: String = "")
 
 /** A small local record of what this app has published, purely for your own reference —
  *  nothing here is sent anywhere. Kept as a flat JSON array in SharedPreferences, newest first. */
@@ -33,7 +33,8 @@ object History {
                     title = o.optString("title"),
                     url = o.optString("url"),
                     posterUrl = o.optString("posterUrl").ifBlank { null },
-                    publishedAt = o.optLong("publishedAt")
+                    publishedAt = o.optLong("publishedAt"),
+                    postId = o.optString("postId")
                 )
             )
         }
@@ -49,6 +50,7 @@ object History {
                     .put("url", post.url)
                     .put("posterUrl", post.posterUrl ?: "")
                     .put("publishedAt", post.publishedAt)
+                    .put("postId", post.postId)
             )
         }
         p(ctx).edit().putString(KEY, arr.toString()).apply()

@@ -48,9 +48,17 @@ class MainActivity : AppCompatActivity() {
     private var trailerResults: List<VideoMatch> = emptyList()
     private var selectedVideoId: String? = null
     private var pendingTitleLine: String? = null
+    private var pendingLabelsInput: String? = null
+    private var pendingPublishLabels: List<String> = emptyList()
     private var lastError: String? = null
     private var lastPostUrl: String? = null
     private var searchQueryHolder = ""
+
+    // live "Posts" (Blogger-backed) management screen state
+    private var livePosts: List<BlogPost>? = null
+    private var postsLoading = false
+    private var postsError: String? = null
+    private var nextPageToken: String? = null
 
     private val cBg = 0xFF0E1116.toInt()
     private val cSurface = 0xFF171B22.toInt()
@@ -177,7 +185,7 @@ class MainActivity : AppCompatActivity() {
         }
         consentLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             // user granted the Blogger scope; retry whatever needed the token
-            pendingTitleLine?.let { doPublish(it) }
+            pendingTitleLine?.let { doPublish(it, pendingPublishLabels) }
         }
 
         render()
@@ -308,6 +316,7 @@ class MainActivity : AppCompatActivity() {
                         suffixInput = ""
                         selectedVideoId = null
                         pendingTitleLine = null
+                        pendingLabelsInput = null
                         step = Step.DETAILS
                         render()
                     }, lp().also { it.topMargin = dp(8) })
@@ -396,6 +405,7 @@ class MainActivity : AppCompatActivity() {
                 addView(videoRow(v) {
                     selectedVideoId = v.videoId
                     pendingTitleLine = null
+                    pendingLabelsInput = null
                     step = Step.REVIEW
                     render()
                 }, lp().also { it.topMargin = dp(8) })
@@ -404,6 +414,7 @@ class MainActivity : AppCompatActivity() {
             addView(materialButton("نشر بدون تريلر") {
                 selectedVideoId = null
                 pendingTitleLine = null
+                pendingLabelsInput = null
                 step = Step.REVIEW
                 render()
             }, lp().also { it.topMargin = dp(18) })
@@ -433,14 +444,25 @@ class MainActivity : AppCompatActivity() {
             val (til, et) = textField("نص العنوان (تقدر تعدله)", prefill = pendingTitleLine ?: composeTitleLine())
             addView(til, lp().also { it.topMargin = dp(16) })
 
+            val (labelsTil, labelsEt) = textField("التصنيفات Labels (مفصولة بفاصلة، مكتشفة تلقائياً)", prefill = pendingLabelsInput ?: defaultLabelsLine())
+            addView(label("التصنيفات", 12.5f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, dp(4)) })
+            addView(labelsTil, lp())
+
             addView(materialButton("نشر الآن", iconRes = R.drawable.ic_send) {
                 val finalTitle = et.text.toString().trim()
                 if (finalTitle.isBlank()) { toast("العنوان فاضي"); return@materialButton }
+                pendingLabelsInput = labelsEt.text.toString().trim()
+                val labelsList = pendingLabelsInput!!.split(",").map { it.trim() }.filter { it.isNotBlank() }
                 step = Step.PUBLISHING
                 render()
-                doPublish(finalTitle)
+                doPublish(finalTitle, labelsList)
             }, lp().also { it.topMargin = dp(16) })
         }
+    }
+
+    private fun defaultLabelsLine(): String {
+        val movie = selectedMovie ?: return ""
+        return Tmdb.genreNames(movie.genreIds).joinToString(", ")
     }
 
     private fun composeTitleLine(): String {
@@ -487,7 +509,7 @@ class MainActivity : AppCompatActivity() {
                 addView(materialButton("فيلم جديد") {
                     selectedMovie = null; searchResults = emptyList(); searchQueryHolder = ""
                     trailerResults = emptyList(); selectedVideoId = null; lastError = null; lastPostUrl = null
-                    pendingTitleLine = null
+                    pendingTitleLine = null; pendingLabelsInput = null
                     step = Step.SEARCH
                     render()
                 })
@@ -495,8 +517,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun doPublish(titleLine: String) {
+    private fun doPublish(titleLine: String, labels: List<String>) {
         pendingTitleLine = titleLine
+        pendingPublishLabels = labels
         val account = Auth.lastAccount(this) ?: run { lastError = "لازم تسجل دخول بجوجل أول"; step = Step.DONE; render(); return }
         val androidAccount = account.account ?: run { lastError = "ما قدرت أجيب الحساب"; step = Step.DONE; render(); return }
         val movie = selectedMovie ?: return
@@ -523,26 +546,150 @@ class MainActivity : AppCompatActivity() {
                 val posterTag = movie.posterUrl?.let { "<img src=\"$it\" width=\"400\"/><br/>" } ?: ""
                 val html = "$posterTag<h3>$titleLine</h3>"
 
-                val url = Blogger.publishPost(token, blogId!!, titleLine, html, isDraft = false)
-                History.add(this, PublishedPost(titleLine, url, movie.posterUrl, System.currentTimeMillis()))
-                runOnUiThread { lastError = null; lastPostUrl = url; step = Step.DONE; render() }
+                val (url, postId) = Blogger.publishPost(token, blogId!!, titleLine, html, isDraft = false, labels = labels)
+                History.add(this, PublishedPost(titleLine, url, movie.posterUrl, System.currentTimeMillis(), postId))
+                runOnUiThread {
+                    lastError = null; lastPostUrl = url; step = Step.DONE
+                    livePosts = null; nextPageToken = null; postsError = null // force a refetch next time Posts is opened
+                    render()
+                }
             } catch (e: Exception) {
                 runOnUiThread { lastError = e.message ?: "خطأ غير معروف"; step = Step.DONE; render() }
             }
         }
     }
 
-    // ---------------- History ----------------
+    // ---------------- Posts (live from the blog — view & delete) ----------------
 
     private fun showHistory() {
-        scaffold("السجل", showBack = true, onBack = { step = Step.SEARCH; render() }) {
-            val posts = History.all(this@MainActivity)
-            if (posts.isEmpty()) {
-                addView(label("ما نشرت شي لسه", 13f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, 0) })
-            } else {
-                for (post in posts) {
-                    addView(historyRow(post), lp().also { it.topMargin = dp(8) })
+        if (livePosts == null && !postsLoading && postsError == null) loadPosts(reset = true)
+
+        scaffold("المنشورات", showBack = true, onBack = { step = Step.SEARCH; render() }) {
+            addView(materialButton("تحديث", iconRes = R.drawable.ic_history, enabled = !postsLoading) {
+                livePosts = null; nextPageToken = null; postsError = null
+                loadPosts(reset = true)
+            }, lp())
+
+            if (postsLoading) {
+                val row = LinearLayout(this@MainActivity)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.addView(ProgressBar(this@MainActivity))
+                row.addView(label("يحمّل المنشورات...", 13f, cOnSurfaceMuted).also { it.setPadding(dp(12), 0, 0, 0) })
+                addView(row, lp().also { it.topMargin = dp(16) })
+            }
+
+            val posts = livePosts
+            if (posts != null) {
+                if (posts.isEmpty()) {
+                    addView(label("ما فيه منشورات بالمدونة", 13f, cOnSurfaceMuted).also { it.setPadding(0, dp(16), 0, 0) })
+                } else {
+                    for (post in posts) {
+                        addView(blogPostRow(post), lp().also { it.topMargin = dp(8) })
+                    }
                 }
+                if (nextPageToken != null) {
+                    addView(materialButton("تحميل المزيد", enabled = !postsLoading) { loadPosts(reset = false) }, lp().also { it.topMargin = dp(14) })
+                }
+            } else if (postsError != null) {
+                addView(label(postsError!!, 13f, cDanger).also { it.setPadding(0, dp(16), 0, dp(10)) })
+                addView(materialButton("إعادة المحاولة") { postsError = null; loadPosts(reset = true) })
+
+                val local = History.all(this@MainActivity)
+                if (local.isNotEmpty()) {
+                    addView(label("آخر ما نشرته من هذا الجهاز (سجل محلي، بدون حذف)", 12f, cOnSurfaceMuted).also { it.setPadding(0, dp(24), 0, dp(8)) })
+                    for (post in local) addView(historyRow(post), lp().also { it.topMargin = dp(8) })
+                }
+            }
+        }
+    }
+
+    private fun loadPosts(reset: Boolean) {
+        postsLoading = true
+        postsError = null
+        render()
+
+        val account = Auth.lastAccount(this) ?: run { postsLoading = false; postsError = "لازم تسجل دخول بجوجل أول"; render(); return }
+        val androidAccount = account.account ?: run { postsLoading = false; postsError = "ما قدرت أجيب الحساب"; render(); return }
+
+        thread {
+            try {
+                val token = Auth.fetchAccessToken(this, androidAccount)
+                var bId = blogId
+                if (bId.isNullOrBlank()) {
+                    bId = Blogger.resolveBlogId(token, blogUrl)
+                    blogId = bId
+                }
+                val (posts, next) = Blogger.listPosts(token, bId!!, pageToken = if (reset) null else nextPageToken)
+                runOnUiThread {
+                    livePosts = if (reset) posts else (livePosts ?: emptyList()) + posts
+                    nextPageToken = next
+                    postsLoading = false
+                    render()
+                }
+            } catch (e: UserRecoverableAuthException) {
+                runOnUiThread {
+                    postsLoading = false
+                    postsError = "وافق على صلاحية المدونة أول (من شاشة نشر فيلم) ثم جرب ثانية"
+                    render()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    postsLoading = false
+                    postsError = e.message ?: "تعذر تحميل المنشورات"
+                    render()
+                }
+            }
+        }
+    }
+
+    private fun blogPostRow(post: BlogPost): View {
+        return rowCard(onClick = {
+            if (post.url.isNotBlank()) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.url)))
+        }) {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(posterThumb(post.thumbUrl, widthDp = 46, heightDp = 69))
+            val col = LinearLayout(this@MainActivity)
+            col.orientation = LinearLayout.VERTICAL
+            col.setPadding(dp(12), 0, 0, 0)
+            col.addView(label(post.title, 13.5f, cOnSurface))
+            addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val delBtn = ImageView(this@MainActivity)
+            delBtn.setImageResource(R.drawable.ic_delete)
+            delBtn.setColorFilter(cDanger)
+            delBtn.isClickable = true
+            delBtn.isFocusable = true
+            delBtn.setPadding(dp(6), dp(6), dp(6), dp(6))
+            delBtn.layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).also { it.marginStart = dp(6) }
+            delBtn.setOnClickListener { confirmDeletePost(post) }
+            addView(delBtn)
+        }
+    }
+
+    private fun confirmDeletePost(post: BlogPost) {
+        AlertDialog.Builder(this)
+            .setTitle("حذف المنشور؟")
+            .setMessage(post.title)
+            .setPositiveButton("حذف") { _, _ -> doDeletePost(post) }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun doDeletePost(post: BlogPost) {
+        val account = Auth.lastAccount(this) ?: run { toast("لازم تسجل دخول بجوجل أول"); return }
+        val androidAccount = account.account ?: return
+        val bId = blogId ?: return
+        toast("يحذف...")
+        thread {
+            try {
+                val token = Auth.fetchAccessToken(this, androidAccount)
+                Blogger.deletePost(token, bId, post.id)
+                runOnUiThread {
+                    livePosts = livePosts?.filter { it.id != post.id }
+                    toast("تم الحذف")
+                    render()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { showError("فشل الحذف", e.message ?: "خطأ غير معروف") }
             }
         }
     }
